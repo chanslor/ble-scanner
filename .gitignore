@@ -31,3 +31,6 @@ backups/
 .env.local
 .env_creds
 .readme
+
+# Build output (arduino-cli --build-path)
+build/
