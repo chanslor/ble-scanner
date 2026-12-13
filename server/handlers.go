@@ -102,8 +102,8 @@ func HandleGetLogs(w http.ResponseWriter, r *http.Request) {
 	if l := r.URL.Query().Get("limit"); l != "" {
 		if parsed, err := strconv.Atoi(l); err == nil && parsed > 0 {
 			limit = parsed
-			if limit > 1000 {
-				limit = 1000
+			if limit > 20000 { // 3d.html loads a whole drive (thousands of rows)
+				limit = 20000
 			}
 		}
 	}

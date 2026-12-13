@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  deploy.sh  -  run the ble-scanner results server on Fly.io
-#  Version : 2.0.0   Date: 2026-12-13   Author: Michael Chanslor
+#  Version : 2.1.0   Date: 2026-12-13   Author: Michael Chanslor
 #  Purpose : Go + SQLite server that takes scan results (POST /api/logs) from
-#            ble-scanner and airscan boards and shows them on a live dashboard.
+#            ble-scanner and airscan boards and shows them on a live dashboard,
+#            plus /3d.html (Signal Tunnel), built from 3d-src/ before each deploy.
 #            App "ble-scanner" (fly.toml), region iad, SQLite on volume ble_data.
 #  Audit   : house header with the version + SHA-256 of this script, flyctl
 #            version, app and region. .claude in the project is removed
@@ -20,7 +21,7 @@
 # =============================================================================
 set -euo pipefail
 
-VERSION="2.0.0"
+VERSION="2.1.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 SELF="$(basename "${BASH_SOURCE[0]}")"
@@ -118,10 +119,15 @@ case "$ACTION" in
   deploy)
     load_key
     ensure_app
+    if [ -x "$SCRIPT_DIR/3d-src/build.sh" ]; then
+      "$SCRIPT_DIR/3d-src/build.sh" >/dev/null
+      ok "built static/3d.html (SHA-256 $(sha256sum "$SCRIPT_DIR/static/3d.html" | cut -c1-12)...)"
+    fi
     echo "${SKY}Deploying $APP...${RST}"
     "$FLY" deploy -a "$APP" --ha=false
     echo
     ok "Dashboard : https://$APP.fly.dev/"
+    ok "3D view   : https://$APP.fly.dev/3d.html"
     ok "Boards post to https://$APP.fly.dev/api/logs with header X-API-Key"
     ;;
   status) "$FLY" status -a "$APP" ;;

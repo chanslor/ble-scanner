@@ -1,0 +1,859 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>airscan // Signal Tunnel</title>
+<!--
+  Signal Tunnel - 3D view of the ble-scanner server's sightings (airscan Wi-Fi + microSD log).
+  Version 1.1.0  2026-12-13  Michael Chanslor  (1.1.0: click OPEN to list + highlight open networks)
+  Built by 3d-src/build.sh from template.html + three.global.js (three.js r170, MIT) into static/3d.html.
+  Holds no data: it reads /api/logs and /api/scanners with the API key (asked once, kept in this
+  browser's localStorage, or passed once as #key=...), and listens on /ws for new uploads.
+  Geometry: time runs into the screen (gaps over 3 min squeezed), angle = Wi-Fi channel,
+  distance from the axis = signal (strong near the centre), colour = security.
+  Hash params: #open (OPEN list on)  #select=<BSSID>  #mode=fly|overview|live  #speed=300  #at=0..1  #scanner=<id>|all  #home=<ssid>  #noboot  #paused
+-->
+<style>
+:root{--bg:#02060c;--acc:#7fd8ff;--acc2:#3dff9a;--warn:#ffb347;--bad:#ff4d6d;--txt:#d8ecf7;--dim:#7d97a8;--panel:rgba(6,18,30,.62);--line:rgba(127,216,255,.22)}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font:13px/1.35 "JetBrains Mono","Fira Code",ui-monospace,Menlo,Consolas,monospace;overflow:hidden}
+canvas#c{position:fixed;inset:0;width:100%;height:100%;display:block;cursor:grab}
+canvas#c.drag{cursor:grabbing}
+.scan{position:fixed;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 3px);mix-blend-mode:overlay}
+.vig{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center,transparent 55%,rgba(0,0,0,.72) 100%)}
+#labels{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+.lbl{position:absolute;transform:translate(-50%,-50%);white-space:nowrap;font-size:10px;letter-spacing:.12em;color:var(--dim);text-shadow:0 0 6px #000}
+.lbl.ch{color:var(--acc);opacity:.8}
+.lbl.ring{color:#9fb8c8;opacity:.75}
+.lbl.gap{color:var(--warn)}
+.lbl.home{color:var(--acc2);font-weight:600}
+.hud{position:fixed !important;pointer-events:auto}
+.panel{background:var(--panel);border:1px solid var(--line);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);padding:10px 12px;border-radius:3px}
+.panel::before,.panel::after{content:"";position:absolute;width:10px;height:10px;border:1px solid var(--acc);opacity:.8}
+.panel::before{top:-1px;left:-1px;border-right:0;border-bottom:0}
+.panel::after{bottom:-1px;right:-1px;border-left:0;border-top:0}
+.eyebrow{font-size:10px;letter-spacing:.32em;color:var(--acc);text-transform:uppercase;opacity:.85}
+h1{margin:2px 0 0;font-size:22px;letter-spacing:.18em;font-weight:600;color:#eaf7ff;text-shadow:0 0 18px rgba(127,216,255,.45)}
+#title{top:16px;left:18px;min-width:300px}
+#title .sub{color:var(--dim);font-size:11px;margin-top:4px}
+#title .sub b{color:var(--txt);font-weight:500}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#556;margin-right:6px;vertical-align:middle}
+.dot.on{background:var(--acc2);box-shadow:0 0 8px var(--acc2);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{opacity:.35}}
+#kpis{top:16px;left:0;right:0;margin:0 auto;width:640px;display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:8px}
+.kpi{text-align:center}
+.kpi .v{font-size:20px;color:#eaf7ff;font-weight:600}
+.kpi .k{font-size:9px;letter-spacing:.22em;color:var(--dim);text-transform:uppercase}
+.kpi.bad .v{color:var(--bad)}
+#now{top:16px;right:18px;width:330px}
+#now .when{font-size:18px;color:#eaf7ff;margin:2px 0 6px}
+#now .when small{font-size:11px;color:var(--dim);margin-left:6px}
+.row{display:grid;grid-template-columns:1fr 64px 34px 46px;gap:6px;align-items:center;padding:2px 0;font-size:11.5px;cursor:pointer}
+.row:hover{background:rgba(127,216,255,.07)}
+.row .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bar{height:5px;background:rgba(255,255,255,.08);position:relative}
+.bar i{position:absolute;left:0;top:0;bottom:0}
+.badge{font-size:9.5px;letter-spacing:.06em;padding:1px 4px;border:1px solid currentColor;border-radius:2px;text-align:center}
+.muted{color:var(--dim)}
+#detail{top:120px;left:18px;width:330px;display:none}
+#detail h2{margin:2px 0 6px;font-size:16px;color:#eaf7ff;word-break:break-all}
+#detail table{width:100%;border-collapse:collapse;font-size:11.5px}
+#detail td{padding:2px 0;vertical-align:top}
+#detail td:first-child{color:var(--dim);width:92px;letter-spacing:.08em;font-size:10px;text-transform:uppercase;padding-top:3px}
+#detail canvas{width:100%;height:60px;margin-top:6px;display:block}
+#detail .x{position:absolute;top:6px;right:10px;cursor:pointer;color:var(--dim)}
+#legend{left:18px;bottom:118px;width:330px}
+#legend .items{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:6px}
+#legend .it{cursor:pointer;user-select:none;font-size:11px}
+#legend .it i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:-1px;box-shadow:0 0 8px currentColor}
+#legend .it.off{opacity:.3;text-decoration:line-through}
+#legend .geo{margin-top:8px;color:var(--dim);font-size:10.5px;line-height:1.5}
+#dock{left:18px;right:18px;bottom:14px;padding:8px 12px 10px}
+#ctl{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}
+button,select,input{font:inherit;font-size:11px;color:var(--txt);background:rgba(127,216,255,.06);border:1px solid var(--line);padding:4px 9px;border-radius:2px;letter-spacing:.08em}
+button{cursor:pointer;text-transform:uppercase}
+button:hover{border-color:var(--acc)}
+button.on{background:rgba(127,216,255,.2);border-color:var(--acc);color:#fff}
+input{width:190px}
+#ctl .sp{flex:1}
+#tl{width:100%;height:64px;display:block;cursor:crosshair}
+#toast{left:0;right:0;margin:0 auto;width:360px;top:92px;text-align:center;display:none;color:var(--acc2)}
+#boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,#06192a 0%,#02060c 70%);z-index:10;transition:opacity .8s}
+#boot .box{position:relative;width:520px;padding:24px 26px}
+#boot pre{margin:12px 0 0;font:12px/1.6 inherit;color:var(--dim);min-height:120px;white-space:pre-wrap}
+#boot pre b{color:var(--acc2);font-weight:500}
+#boot pre em{color:var(--bad);font-style:normal}
+#keyform{display:none;margin-top:12px}
+#keyform input{width:100%;margin:6px 0 8px;font-size:13px;padding:7px 9px}
+#keyform .hint{color:var(--dim);font-size:11px}
+.kpi.click{cursor:pointer;border-radius:2px}
+.kpi.click:hover{background:rgba(255,77,109,.08)}
+.kpi.click:hover .k::after{content:" ▸"}
+.kpi.active{background:rgba(255,77,109,.16);outline:1px solid var(--bad)}
+#openp{top:120px;left:18px;width:330px;display:none}
+#openp .head{display:flex;justify-content:space-between;align-items:baseline}
+#openp .x{cursor:pointer;color:var(--dim);font-size:11px}
+#openp .sum{color:var(--dim);font-size:11px;margin:4px 0 6px}
+#openp .list{max-height:calc(100vh - 380px);overflow-y:auto;margin-right:-6px;padding-right:6px}
+#openp .list::-webkit-scrollbar{width:5px}#openp .list::-webkit-scrollbar-thumb{background:rgba(255,77,109,.4)}
+.orow{display:grid;grid-template-columns:1fr 44px 40px 62px;gap:6px;padding:3px 4px;font-size:11.5px;cursor:pointer;border-left:2px solid transparent}
+.orow:hover{background:rgba(255,77,109,.09)}
+.orow.sel{background:rgba(255,77,109,.18);border-left-color:var(--bad)}
+.orow .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ffd6dd}
+.orow .n small{color:var(--dim);margin-left:4px}
+.orow .r{text-align:right;color:var(--dim)}
+.orow.hdr{cursor:default;color:var(--dim);font-size:9.5px;letter-spacing:.14em;text-transform:uppercase}
+.orow.hdr:hover{background:none}
+body.openmode #detail{left:360px}
+body.openmode #legend{display:none}
+.lbl.open{color:#ff8fa3;font-size:10.5px;letter-spacing:.04em;text-shadow:0 0 6px #000,0 0 10px rgba(255,77,109,.6)}
+.lbl.open.sel{color:#fff;font-size:12px;font-weight:600}
+#help{right:18px;bottom:118px;width:330px;color:var(--dim);font-size:10.5px;line-height:1.6}
+#help b{color:var(--txt);font-weight:500}
+@media (max-height:820px){.hud.panel{zoom:.85}}
+@media (max-height:700px){.hud.panel{zoom:.72}}
+@media (max-width:1300px){#kpis{width:520px}#help{display:none}}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="scan"></div><div class="vig"></div>
+<div id="labels"></div>
+
+<div id="title" class="hud panel">
+  <div class="eyebrow">ble-scanner // airscan</div>
+  <h1>SIGNAL TUNNEL</h1>
+  <div class="sub"><span class="dot" id="wsdot"></span><span id="wstxt">offline</span> · <b id="clock">--:--:--</b></div>
+  <div class="sub">scanner <b id="scnName">-</b> · home net <b id="homeName">-</b></div>
+</div>
+
+<div id="kpis" class="hud panel">
+  <div class="kpi"><div class="v" id="kRows">-</div><div class="k">sightings</div></div>
+  <div class="kpi"><div class="v" id="kAps">-</div><div class="k">access points</div></div>
+  <div class="kpi"><div class="v" id="kNets">-</div><div class="k">networks</div></div>
+  <div class="kpi bad click" id="kOpenBox" title="list the open networks and light them up in the tunnel"><div class="v" id="kOpen">-</div><div class="k">open</div></div>
+  <div class="kpi"><div class="v" id="kSpan">-</div><div class="k">span</div></div>
+</div>
+
+<div id="now" class="hud panel">
+  <div class="eyebrow">scanner ring</div>
+  <div class="when" id="nowWhen">--:--<small id="nowSub"></small></div>
+  <div id="nowList"></div>
+</div>
+
+<div id="openp" class="hud panel">
+  <div class="head"><div class="eyebrow" style="color:var(--bad)">open networks · no password</div><span class="x" id="ox">ESC ✕</span></div>
+  <div class="sum" id="oSum"></div>
+  <div class="list" id="oList"></div>
+</div>
+
+<div id="detail" class="hud panel">
+  <span class="x" id="dx">ESC ✕</span>
+  <div class="eyebrow">access point</div>
+  <h2 id="dName">-</h2>
+  <table id="dTable"></table>
+  <canvas id="dSpark" width="600" height="120"></canvas>
+</div>
+
+<div id="legend" class="hud panel">
+  <div class="eyebrow">security · click to filter</div>
+  <div class="items" id="legItems"></div>
+  <div class="geo">time runs into the tunnel · angle = Wi-Fi channel · near the axis = strong signal · trails link one access point across minutes · <span style="color:var(--acc2)">green band</span> = home net in range · <span style="color:var(--warn)">amber ring</span> = squeezed gap</div>
+</div>
+
+<div id="help" class="hud panel">
+  <b>Space</b> play/pause · <b>F</b> fly · <b>O</b> overview · <b>L</b> live<br>
+  <b>←/→</b> one minute · <b>[ ]</b> speed · <b>/</b> search · <b>Esc</b> clear<br>
+  drag to orbit · wheel to zoom · click a point or a row for detail
+</div>
+
+<div id="toast" class="hud panel"></div>
+
+<div id="dock" class="hud panel">
+  <div id="ctl">
+    <button id="bPlay">❚❚ pause</button>
+    <button id="bSpeed">×300</button>
+    <button id="mFly" class="on">fly</button>
+    <button id="mOver">overview</button>
+    <button id="mLive">live</button>
+    <span class="sp"></span>
+    <input id="search" placeholder="filter SSID / BSSID  ( / )">
+    <select id="scanner"></select>
+    <button id="bReload">reload</button>
+    <button id="bKey" title="forget the API key in this browser">key</button>
+  </div>
+  <canvas id="tl"></canvas>
+</div>
+
+<div id="boot">
+  <div class="box panel">
+    <div class="eyebrow">ble-scanner // airscan</div>
+    <h1>SIGNAL TUNNEL</h1>
+    <pre id="bootlog"></pre>
+    <form id="keyform">
+      <div class="hint">API key for this server (the X-API-Key the boards send). Kept in this browser only.</div>
+      <input id="keyIn" type="password" autocomplete="off" placeholder="API key">
+      <button type="submit">connect</button>
+    </form>
+  </div>
+</div>
+
+<script>/*__THREE__*/</script>
+<script>
+(() => {
+"use strict";
+const $ = s => document.querySelector(s);
+const H = new URLSearchParams(location.hash.slice(1));
+if (H.get("key")) {                                   // one-time hand-off, then out of the URL
+  localStorage.setItem("bleKey", H.get("key")); H.delete("key");
+  history.replaceState(null, "", location.pathname + location.search + (H.toString() ? "#" + H : ""));
+}
+let KEY = localStorage.getItem("bleKey") || "";
+
+// ------------------------------------------------------------------ constants
+const ZS = 0.1;            // world units per (squeezed) second: 6 per minute
+const GAP_MAX = 180;       // gaps longer than this many seconds are squeezed to it
+const RIM = 15;            // tunnel radius
+const SEC = {
+  OPEN: {c: "#ff4d6d", label: "open"}, WEP: {c: "#ff8a3d", label: "WEP"}, WPA: {c: "#ffd23f", label: "WPA"},
+  WPA2: {c: "#4cc9ff", label: "WPA2"}, WPA3: {c: "#3dff9a", label: "WPA3"}, ENT: {c: "#e8e8ff", label: "enterprise"},
+  BLE: {c: "#a58cff", label: "BLE"}, UNK: {c: "#8899aa", label: "other"}
+};
+const SPEEDS = [60, 300, 900, 1800];
+const off = new Set();
+let speed = +H.get("speed") || 300;
+let mode = H.get("mode") || "fly";
+let playing = !H.has("paused");
+let scanner = H.get("scanner") || "";
+
+// ------------------------------------------------------------------ helpers
+const hash = s => { let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0) / 4294967295; };
+const fmtT = t => new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+const fmtTs = t => new Date(t).toLocaleTimeString([], {hour: "numeric", minute: "2-digit", second: "2-digit"});
+const fmtDur = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60; return h ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`; };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+function secOf(m) {
+  m = (m || "").toUpperCase();
+  if (m === "OPEN") return "OPEN"; if (m === "WEP") return "WEP"; if (m === "WPA") return "WPA";
+  if (m === "WPA2") return "WPA2"; if (m === "WPA3") return "WPA3"; if (m === "ENT") return "ENT";
+  return "UNK";
+}
+function norm(r) {
+  let t = Date.parse(r.timestamp);
+  if (!(t > 946684800000)) t = Date.parse(r.created_at) || Date.now();
+  const dt = r.device_type || ""; const m = dt.match(/WiFi ch(\d+)/);
+  const kind = m ? "wifi" : (/^BLE/.test(dt) ? "ble" : "wifi");
+  return {t, mac: r.mac || "?", name: r.name || "", rssi: r.rssi | 0, ch: m ? +m[1] : 0, kind,
+          sec: kind === "ble" ? "BLE" : secOf(r.manufacturer), maker: r.manufacturer || "",
+          status: r.status || "", scanner: r.scanner_id || scanner || ""};
+}
+const label = r => r.name && r.name !== "(hidden)" ? r.name : (r.kind === "ble" ? (r.maker || "BLE device") : "(hidden)");
+
+// ------------------------------------------------------------------ boot
+const bootlog = $("#bootlog");
+const say = (s, cls) => { bootlog.innerHTML += (cls ? `<${cls}>${s}</${cls}>` : s) + "\n"; };
+function bootDone() {
+  const b = $("#boot"); b.style.opacity = 0;
+  const gone = () => { b.style.display = "none"; };
+  if (H.has("noboot")) gone(); else b.addEventListener("transitionend", gone, {once: true});
+}
+
+// ------------------------------------------------------------------ three.js scene
+const canvas = $("#c");
+const renderer = new THREE.WebGLRenderer({canvas, antialias: true, powerPreference: "high-performance"});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x02060c);
+const camera = new THREE.PerspectiveCamera(58, 1, 0.1, 4000);
+const world = new THREE.Group(); scene.add(world);
+let dataGroup = new THREE.Group(); world.add(dataGroup);
+
+// starfield
+{
+  const n = 2500, p = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const r = 120 + Math.random() * 600, a = Math.random() * Math.PI * 2, y = (Math.random() - .5) * 900;
+    p[i * 3] = Math.cos(a) * r; p[i * 3 + 1] = y; p[i * 3 + 2] = 200 - Math.random() * 2600;
+  }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(p, 3));
+  world.add(new THREE.Points(g, new THREE.PointsMaterial({color: 0x335577, size: 1.2, sizeAttenuation: false, transparent: true, opacity: .55})));
+}
+
+// scanner ring (moves with the playhead)
+const scanRing = new THREE.Group(); world.add(scanRing);
+{
+  const tor = new THREE.Mesh(new THREE.TorusGeometry(RIM, .09, 8, 160), new THREE.MeshBasicMaterial({color: 0x7fd8ff, transparent: true, opacity: .95}));
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(RIM, .55, 8, 160), new THREE.MeshBasicMaterial({color: 0x7fd8ff, transparent: true, opacity: .12, blending: THREE.AdditiveBlending, depthWrite: false}));
+  const disc = new THREE.Mesh(new THREE.CircleGeometry(RIM, 96), new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide,
+    uniforms: {uTime: {value: 0}},
+    vertexShader: "varying vec2 vU; void main(){ vU = position.xy; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }",
+    fragmentShader: `uniform float uTime; varying vec2 vU;
+      void main(){ float r = length(vU)/${RIM}.0; float a = atan(vU.y, vU.x);
+        float sweep = pow(max(0., cos(a - uTime*1.6)), 24.);
+        float rings = smoothstep(.02, .0, abs(fract(r*4. - uTime*.4) - .5) - .47);
+        float al = (sweep*.22 + rings*.05 + .025) * smoothstep(1., .2, r);
+        gl_FragColor = vec4(vec3(.5,.85,1.)*al, al); }`
+  }));
+  scanRing.add(tor, halo, disc);
+  // channel ticks
+  for (let ch = 1; ch <= 13; ch++) {
+    const a = chAngle(ch), tick = new THREE.Mesh(new THREE.BoxGeometry(.12, .9, .12), new THREE.MeshBasicMaterial({color: 0x7fd8ff}));
+    tick.position.set(Math.cos(a) * RIM, Math.sin(a) * RIM, 0); tick.rotation.z = a - Math.PI / 2; scanRing.add(tick);
+  }
+}
+function chAngle(ch) { return Math.PI / 2 - (ch - 1) / 13 * Math.PI * 2; }
+
+// point + trail shaders
+const ptMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {uHead: {value: 0}, uPx: {value: 500}, uSelOn: {value: 0}},
+  vertexShader: `attribute float aT; attribute float aSize; attribute float aVis; attribute float aSel; attribute vec3 aColor;
+    uniform float uHead; uniform float uPx; uniform float uSelOn;
+    varying vec3 vC; varying float vA; varying float vCore;
+    void main(){
+      vec4 mv = modelViewMatrix*vec4(position,1.);
+      float age = uHead - aT;
+      float shown = step(0., age) * aVis;
+      float fresh = shown * (1. - smoothstep(0., 45., age));
+      float dim = mix(1., mix(.1, 1., aSel), uSelOn);
+      vA = shown * dim * (.55 + .45*fresh) * (1. - smoothstep(420., 1500., -mv.z));
+      vC = mix(aColor, vec3(1.), fresh*.55 + aSel*uSelOn*.35);
+      vCore = aSel*uSelOn;
+      gl_PointSize = shown * aSize * (1. + fresh*1.7 + aSel*uSelOn*.9) * uPx / max(1., -mv.z);
+      gl_Position = projectionMatrix*mv;
+    }`,
+  fragmentShader: `varying vec3 vC; varying float vA; varying float vCore;
+    void main(){ vec2 p = gl_PointCoord - .5; float d = length(p); if (d > .5) discard;
+      float g = pow(1. - d*2., 1.7); float core = smoothstep(.16, .0, d);
+      gl_FragColor = vec4(vC*(g + core*(.7 + vCore)), vA*(g*.85 + core)); }`
+});
+const lnMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: {uHead: {value: 0}, uSelOn: {value: 0}},
+  vertexShader: `attribute float aT; attribute float aVis; attribute float aSel; attribute vec3 aColor;
+    uniform float uHead; uniform float uSelOn; varying vec3 vC; varying float vA;
+    void main(){ vec4 mv = modelViewMatrix*vec4(position,1.);
+      float shown = step(0., uHead - aT) * aVis;
+      vA = shown * mix(.2, mix(.03, .95, aSel), uSelOn) * (1. - smoothstep(420., 1500., -mv.z));
+      vC = aColor; gl_Position = projectionMatrix*mv; }`,
+  fragmentShader: `varying vec3 vC; varying float vA; void main(){ gl_FragColor = vec4(vC, vA); }`
+});
+
+// ------------------------------------------------------------------ data model
+let rows = [];          // normalized, sorted by t
+let E = [];             // squeezed seconds per row (sorted with rows)
+let effMax = 1, gaps = [], homeSeg = [], hist = [], homeSSID = "", apIndex = new Map();
+let points = null, lines = null, labelsAt = [];
+let head = 0, selected = null;
+
+function effToT(e) {
+  if (!rows.length) return Date.now();
+  let lo = 0, hi = E.length - 1;
+  if (e <= E[0]) return rows[0].t;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (E[mid] <= e) lo = mid; else hi = mid - 1; }
+  const next = lo + 1 < E.length ? E[lo + 1] : Infinity;
+  const span = Math.min(e - E[lo], next - E[lo]);
+  return rows[lo].t + span * 1000;
+}
+function lowerBound(arr, v) { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m] < v) lo = m + 1; else hi = m; } return lo; }
+
+function analyse() {
+  rows.sort((a, b) => a.t - b.t);
+  E = new Array(rows.length); gaps = [];
+  let e = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (i) {
+      const dt = (rows[i].t - rows[i - 1].t) / 1000;
+      if (dt > GAP_MAX) { gaps.push({e: e + GAP_MAX / 2, dur: dt}); e += GAP_MAX; } else e += dt;
+    }
+    E[i] = e;
+  }
+  effMax = Math.max(60, e);
+  // home network = the SSID heard strongly (>= -55 dBm) in the most distinct minutes (or #home=);
+  // a plain "most minutes" count picks common default names (SpectrumSetup-xx) seen all over town
+  const mins = new Map(), strong = new Map();
+  rows.forEach((r, i) => {
+    if (!r.name || r.name === "(hidden)" || r.kind !== "wifi") return;
+    const m = Math.floor(E[i] / 60);
+    let s = mins.get(r.name); if (!s) mins.set(r.name, s = new Set()); s.add(m);
+    if (r.rssi >= -55) { let t = strong.get(r.name); if (!t) strong.set(r.name, t = new Set()); t.add(m); }
+  });
+  const score = n => (strong.get(n)?.size || 0) * 1000 + (mins.get(n)?.size || 0);
+  homeSSID = H.get("home") || [...mins.keys()].sort((a, b) => score(b) - score(a))[0] || "";
+  const hm = [...(mins.get(homeSSID) || [])].sort((a, b) => a - b);
+  homeSeg = [];
+  for (const m of hm) { const last = homeSeg[homeSeg.length - 1]; if (last && m - last[1] <= 2) last[1] = m; else homeSeg.push([m, m]); }
+  // per-minute histogram
+  hist = new Array(Math.ceil(effMax / 60) + 1).fill(0);
+  E.forEach(x => hist[Math.floor(x / 60)]++);
+  // access points
+  apIndex = new Map();
+  rows.forEach((r, i) => {
+    let a = apIndex.get(r.mac);
+    if (!a) apIndex.set(r.mac, a = {mac: r.mac, name: label(r), sec: r.sec, ch: r.ch, kind: r.kind, maker: r.maker, idx: [], best: -200, worst: 0});
+    a.idx.push(i); if (r.rssi > a.best) a.best = r.rssi; if (r.rssi < a.worst) a.worst = r.rssi;
+    if (r.name && r.name !== "(hidden)") a.name = r.name;
+    if (r.ch) a.ch = r.ch;
+  });
+}
+
+function posOf(r, i) {
+  const h = hash(r.mac);
+  const a = r.kind === "wifi" && r.ch ? chAngle(r.ch) + (h - .5) * .2 : h * Math.PI * 2;
+  const rad = THREE.MathUtils.clamp(2.2 + (-32 - r.rssi) / 63 * (RIM - 3.2), 1.6, RIM - .6);
+  return new THREE.Vector3(Math.cos(a) * rad, Math.sin(a) * rad, -E[i] * ZS + (hash(r.mac + i) - .5) * .5);
+}
+
+function build() {
+  world.remove(dataGroup); dataGroup.traverse(o => o.geometry && o.geometry.dispose());
+  dataGroup = new THREE.Group(); world.add(dataGroup);
+  analyse();
+  const n = rows.length;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), at = new Float32Array(n), sz = new Float32Array(n),
+        vis = new Float32Array(n).fill(1), sel = new Float32Array(n);
+  const c = new THREE.Color();
+  rows.forEach((r, i) => {
+    const p = posOf(r, i); r.p = p;
+    pos.set([p.x, p.y, p.z], i * 3);
+    c.set(SEC[r.sec].c); col.set([c.r, c.g, c.b], i * 3);
+    at[i] = E[i]; sz[i] = 1.0 + THREE.MathUtils.clamp((r.rssi + 95) / 60, 0, 1) * 1.6;
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
+  g.setAttribute("aT", new THREE.BufferAttribute(at, 1));
+  g.setAttribute("aSize", new THREE.BufferAttribute(sz, 1));
+  g.setAttribute("aVis", new THREE.BufferAttribute(vis, 1));
+  g.setAttribute("aSel", new THREE.BufferAttribute(sel, 1));
+  g.computeBoundingSphere();
+  points = new THREE.Points(g, ptMat); points.frustumCulled = false; dataGroup.add(points);
+
+  // trails: consecutive sightings of one access point less than 2 min apart
+  const lp = [], lc = [], lt = [], lrow = [];
+  for (const a of apIndex.values()) {
+    for (let k = 1; k < a.idx.length; k++) {
+      const i0 = a.idx[k - 1], i1 = a.idx[k];
+      if (E[i1] - E[i0] > 120) continue;
+      for (const i of [i0, i1]) { const p = rows[i].p; lp.push(p.x, p.y, p.z); c.set(SEC[rows[i].sec].c); lc.push(c.r, c.g, c.b); lt.push(E[i]); lrow.push(i); }
+    }
+  }
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.Float32BufferAttribute(lp, 3));
+  lg.setAttribute("aColor", new THREE.Float32BufferAttribute(lc, 3));
+  lg.setAttribute("aT", new THREE.Float32BufferAttribute(lt, 1));
+  lg.setAttribute("aVis", new THREE.Float32BufferAttribute(new Float32Array(lt.length).fill(1), 1));
+  lg.setAttribute("aSel", new THREE.Float32BufferAttribute(new Float32Array(lt.length), 1));
+  lines = new THREE.LineSegments(lg, lnMat); lines.frustumCulled = false; lines.userData.rows = lrow; dataGroup.add(lines);
+
+  // structure: guide rails per channel, time rings, home bands, gap rings
+  const rail = new THREE.LineBasicMaterial({color: 0x7fd8ff, transparent: true, opacity: .1});
+  const zEnd = -effMax * ZS - 30;
+  for (const ch of [1, 6, 11]) {
+    const a = chAngle(ch), x = Math.cos(a) * (RIM + .3), y = Math.sin(a) * (RIM + .3);
+    dataGroup.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(x, y, 20), new THREE.Vector3(x, y, zEnd)]), rail));
+  }
+  labelsAt = [];
+  const ringMat = new THREE.LineBasicMaterial({color: 0x7fd8ff, transparent: true, opacity: .14});
+  const circ = r => { const pts = []; for (let k = 0; k <= 128; k++) { const a = k / 128 * Math.PI * 2; pts.push(new THREE.Vector3(Math.cos(a) * r, Math.sin(a) * r, 0)); } return new THREE.BufferGeometry().setFromPoints(pts); };
+  const ringGeo = circ(RIM + .3);
+  for (let e = 0; e <= effMax; e += 300) {
+    const l = new THREE.Line(ringGeo, ringMat); l.position.z = -e * ZS; dataGroup.add(l);
+    labelsAt.push({cls: "ring", text: fmtT(effToT(e)), p: new THREE.Vector3(0, -(RIM + 1.6), -e * ZS), e});
+  }
+  const homeMat = new THREE.MeshBasicMaterial({color: 0x3dff9a, transparent: true, opacity: .05, side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending});
+  for (const [m0, m1] of homeSeg) {
+    const len = Math.max(6, (m1 - m0 + 1) * 60 * ZS);
+    const cyl = new THREE.Mesh(new THREE.CylinderGeometry(RIM + .8, RIM + .8, len, 96, 1, true), homeMat);
+    cyl.rotation.x = Math.PI / 2; cyl.position.z = -(m0 * 60) * ZS - len / 2; dataGroup.add(cyl);
+    labelsAt.push({cls: "home", text: "⌂ HOME  " + fmtT(effToT(m0 * 60)), p: new THREE.Vector3(0, RIM + 2.2, -(m0 * 60) * ZS), e: m0 * 60});
+  }
+  const gapMat = new THREE.LineDashedMaterial({color: 0xffb347, dashSize: 1.2, gapSize: .8, transparent: true, opacity: .8});
+  for (const gp of gaps) {
+    const l = new THREE.Line(circ(RIM + 1.2), gapMat); l.computeLineDistances(); l.position.z = -gp.e * ZS; dataGroup.add(l);
+    labelsAt.push({cls: "gap", text: "⟫ " + fmtDur(gp.dur) + " gap", p: new THREE.Vector3(RIM + 3, 0, -gp.e * ZS), e: gp.e});
+  }
+  applyFilter(); kpis();
+}
+
+function kpis() {
+  const aps = [...apIndex.values()];
+  $("#kRows").textContent = rows.length.toLocaleString();
+  $("#kAps").textContent = aps.length.toLocaleString();
+  $("#kNets").textContent = new Set(aps.filter(a => a.kind === "wifi" && a.name !== "(hidden)").map(a => a.name)).size.toLocaleString();
+  $("#kOpen").textContent = aps.filter(a => a.sec === "OPEN").length.toLocaleString();
+  $("#kSpan").textContent = rows.length ? fmtDur((rows[rows.length - 1].t - rows[0].t) / 1000) : "-";
+  $("#homeName").textContent = homeSSID || "-";
+}
+
+// ------------------------------------------------------------------ filters + selection
+function applyFilter() {
+  if (!points) return;
+  const q = $("#search").value.trim().toLowerCase();
+  const vis = points.geometry.getAttribute("aVis");
+  rows.forEach((r, i) => {
+    vis.array[i] = (!off.has(r.sec) && (!q || label(r).toLowerCase().includes(q) || r.mac.toLowerCase().includes(q))) ? 1 : 0;
+  });
+  vis.needsUpdate = true;
+  const lv = lines.geometry.getAttribute("aVis"), lr = lines.userData.rows;
+  for (let k = 0; k < lr.length; k++) lv.array[k] = vis.array[lr[k]];
+  lv.needsUpdate = true;
+}
+// Highlight: the selected access point at full strength, the open-network set (OPEN tile) at .65,
+// everything else dimmed while either is active.
+let openMode = false;
+function applySel() {
+  if (!points) return;
+  const s = points.geometry.getAttribute("aSel"), ls = lines.geometry.getAttribute("aSel"), lr = lines.userData.rows;
+  rows.forEach((r, i) => { s.array[i] = r.mac === selected ? 1 : (openMode && r.sec === "OPEN" ? .65 : 0); });
+  for (let k = 0; k < lr.length; k++) ls.array[k] = s.array[lr[k]];
+  s.needsUpdate = ls.needsUpdate = true;
+  ptMat.uniforms.uSelOn.value = lnMat.uniforms.uSelOn.value = (selected || openMode) ? 1 : 0;
+  document.querySelectorAll("#oList .orow[data-mac]").forEach(el => el.classList.toggle("sel", el.dataset.mac === selected));
+}
+function openList() {
+  const aps = [...apIndex.values()].filter(a => a.sec === "OPEN").sort((a, b) => rows[a.idx[0]].t - rows[b.idx[0]].t);
+  const names = new Set(aps.map(a => a.name));
+  $("#oSum").textContent = `${aps.length} access points · ${names.size} names · in route order`;
+  $("#oList").innerHTML = `<div class="orow hdr"><span>name</span><span class="r">seen</span><span class="r">best</span><span class="r">first</span></div>` +
+    aps.map(a => {
+      const dup = aps.filter(b => b.name === a.name).length > 1;
+      return `<div class="orow" data-mac="${esc(a.mac)}"><span class="n">${esc(a.name)}${dup ? `<small>${esc(a.mac.slice(-5))}</small>` : ""}</span>` +
+        `<span class="r">${a.idx.length}×</span><span class="r">${a.best}</span><span class="r">${fmtT(rows[a.idx[0]].t)}</span></div>`;
+    }).join("");
+  document.querySelectorAll("#oList .orow[data-mac]").forEach(el => el.onclick = () => { select(el.dataset.mac); flyTo(el.dataset.mac); });
+}
+function setOpenMode(on, keepView) {
+  openMode = on;
+  document.body.classList.toggle("openmode", on);
+  $("#kOpenBox").classList.toggle("active", on);
+  $("#openp").style.display = on ? "block" : "none";
+  if (on) {
+    off.delete("OPEN"); legend(); applyFilter(); openList();
+    if (!keepView) { playing = false; syncPlay(); head = effMax; setMode("overview"); }
+  } else if (selected && apIndex.get(selected)?.sec === "OPEN") { select(null); return; }
+  applySel();
+}
+// Overview camera onto one access point: everything stays revealed.
+function flyTo(mac) {
+  const a = apIndex.get(mac); if (!a) return;
+  const best = a.idx.reduce((b, i) => rows[i].rssi > rows[b].rssi ? i : b, a.idx[0]);
+  if (head < E[a.idx[a.idx.length - 1]]) head = effMax;
+  playing = false; syncPlay();
+  if (mode !== "overview") setMode("overview");
+  orbit.target.copy(rows[best].p); orbit.r = 42; orbit.idle = -6;
+}
+$("#kOpenBox").onclick = () => setOpenMode(!openMode);
+$("#ox").onclick = () => setOpenMode(false);
+function select(mac) {
+  selected = mac && apIndex.has(mac) ? mac : null;
+  applySel();
+  const d = $("#detail");
+  if (!selected) { d.style.display = "none"; return; }
+  const a = apIndex.get(selected), first = rows[a.idx[0]], last = rows[a.idx[a.idx.length - 1]];
+  $("#dName").textContent = a.name;
+  const tr = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
+  $("#dTable").innerHTML =
+    tr(a.kind === "ble" ? "address" : "bssid", esc(a.mac)) +
+    tr("security", `<span style="color:${SEC[a.sec].c}">${SEC[a.sec].label}</span>`) +
+    (a.ch ? tr("channel", a.ch) : "") +
+    tr("sightings", a.idx.length) +
+    tr("first seen", fmtTs(first.t)) + tr("last seen", fmtTs(last.t)) +
+    tr("in range", fmtDur((last.t - first.t) / 1000 + 60)) +
+    tr("signal", `best ${a.best} dBm · worst ${a.worst} dBm`);
+  d.style.display = "block";
+  const cv = $("#dSpark"), x = cv.getContext("2d"), W = cv.width, Hh = cv.height;
+  x.clearRect(0, 0, W, Hh); x.strokeStyle = "rgba(127,216,255,.15)";
+  for (const db of [-40, -60, -80]) { const y = Hh - (db + 100) / 70 * Hh; x.beginPath(); x.moveTo(0, y); x.lineTo(W, y); x.stroke(); }
+  x.strokeStyle = SEC[a.sec].c; x.lineWidth = 3; x.beginPath();
+  const t0 = first.t, t1 = Math.max(last.t, t0 + 1);
+  a.idx.forEach((i, k) => { const px = (rows[i].t - t0) / (t1 - t0) * (W - 8) + 4, py = Hh - (rows[i].rssi + 100) / 70 * Hh; k ? x.lineTo(px, py) : x.moveTo(px, py); });
+  x.stroke();
+}
+
+// ------------------------------------------------------------------ legend, controls
+function legend() {
+  const present = new Set(rows.map(r => r.sec));
+  $("#legItems").innerHTML = Object.entries(SEC).filter(([k]) => present.has(k)).map(([k, v]) =>
+    `<span class="it ${off.has(k) ? "off" : ""}" data-k="${k}" style="color:${v.c}"><i style="background:${v.c}"></i><span style="color:var(--txt)">${v.label}</span></span>`).join("");
+  document.querySelectorAll("#legItems .it").forEach(el => el.onclick = () => {
+    const k = el.dataset.k; off.has(k) ? off.delete(k) : off.add(k); legend(); applyFilter();
+  });
+}
+function setMode(m) {
+  mode = m;
+  for (const [id, mm] of [["#mFly", "fly"], ["#mOver", "overview"], ["#mLive", "live"]]) $(id).classList.toggle("on", mm === m);
+  if (m === "live") { head = effMax; playing = false; syncPlay(); }
+  if (m === "overview") orbit.reset();
+}
+function syncPlay() { $("#bPlay").textContent = playing ? "❚❚ pause" : "▶ play"; $("#bSpeed").textContent = "×" + speed; }
+$("#bPlay").onclick = () => { if (!playing && head >= effMax) head = 0; playing = !playing; if (mode === "live") setMode("fly"); syncPlay(); };
+$("#bSpeed").onclick = () => { speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]; syncPlay(); };
+$("#mFly").onclick = () => setMode("fly");
+$("#mOver").onclick = () => setMode("overview");
+$("#mLive").onclick = () => setMode("live");
+$("#search").oninput = applyFilter;
+$("#dx").onclick = () => select(null);
+$("#bReload").onclick = () => loadData();
+$("#bKey").onclick = () => { localStorage.removeItem("bleKey"); KEY = ""; location.reload(); };
+$("#scanner").onchange = e => { scanner = e.target.value; loadData(); };
+addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") { if (e.key === "Escape") e.target.blur(); return; }
+  const k = e.key;
+  if (k === " ") { e.preventDefault(); $("#bPlay").click(); }
+  else if (k === "f" || k === "F") setMode("fly");
+  else if (k === "o" || k === "O") setMode("overview");
+  else if (k === "l" || k === "L") setMode("live");
+  else if (k === "ArrowRight") head = Math.min(effMax, head + 60);
+  else if (k === "ArrowLeft") head = Math.max(0, head - 60);
+  else if (k === "]") { speed = SPEEDS[Math.min(SPEEDS.length - 1, SPEEDS.indexOf(speed) + 1)]; syncPlay(); }
+  else if (k === "[") { speed = SPEEDS[Math.max(0, SPEEDS.indexOf(speed) - 1)]; syncPlay(); }
+  else if (k === "/") { e.preventDefault(); $("#search").focus(); }
+  else if (k === "Escape") { if (selected && openMode) select(null); else { select(null); setOpenMode(false); } $("#search").value = ""; applyFilter(); }
+});
+
+// ------------------------------------------------------------------ camera: orbit (overview) + chase (fly/live)
+const orbit = {
+  theta: .9, phi: 1.15, r: 0, target: new THREE.Vector3(), idle: 0, user: false,
+  reset() { const len = effMax * ZS; this.r = Math.max(60, len * .85); this.target.set(0, 0, -len / 2); this.theta = .9; this.phi = 1.15; }
+};
+let drag = null;
+canvas.addEventListener("pointerdown", e => { drag = {x: e.clientX, y: e.clientY, moved: 0}; canvas.classList.add("drag"); canvas.setPointerCapture(e.pointerId); });
+canvas.addEventListener("pointermove", e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y; drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+  if (drag.moved > 4 && mode !== "overview") { setMode("overview"); orbitFromCamera(); }
+  orbit.theta -= dx * .005; orbit.phi = THREE.MathUtils.clamp(orbit.phi - dy * .005, .15, Math.PI - .15); orbit.idle = 0;
+});
+canvas.addEventListener("pointerup", e => { canvas.classList.remove("drag"); if (drag && drag.moved < 5) pick(e); drag = null; });
+canvas.addEventListener("wheel", e => {
+  e.preventDefault();
+  if (mode !== "overview") { setMode("overview"); orbitFromCamera(); }
+  orbit.r = THREE.MathUtils.clamp(orbit.r * Math.exp(e.deltaY * .001), 8, 2500); orbit.idle = 0;
+}, {passive: false});
+function orbitFromCamera() {
+  const v = camera.position.clone().sub(camTarget); orbit.target.copy(camTarget); orbit.r = v.length();
+  orbit.theta = Math.atan2(v.x, v.z); orbit.phi = Math.acos(THREE.MathUtils.clamp(v.y / orbit.r, -1, 1));
+}
+const ray = new THREE.Raycaster(); ray.params.Points.threshold = .7;
+function pick(e) {
+  if (!points) return;
+  const m = new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1);
+  ray.setFromCamera(m, camera);
+  const vis = points.geometry.getAttribute("aVis").array;
+  const hit = ray.intersectObject(points).find(h => E[h.index] <= head && vis[h.index]);
+  select(hit ? rows[hit.index].mac : null);
+}
+const camTarget = new THREE.Vector3();
+let snapCam = true;      // first frame after data: jump, do not drift in
+function updateCamera(dt, time) {
+  const zH = -head * ZS;
+  const k = snapCam && rows.length ? 1 : null;
+  if (k) snapCam = false;
+  if (mode === "overview") {
+    orbit.idle += dt; if (orbit.idle > 4) orbit.theta += dt * .05;
+    const sp = Math.sin(orbit.phi);
+    const want = new THREE.Vector3(orbit.target.x + orbit.r * sp * Math.sin(orbit.theta), orbit.target.y + orbit.r * Math.cos(orbit.phi), orbit.target.z + orbit.r * sp * Math.cos(orbit.theta));
+    camera.position.lerp(want, k || 1 - Math.pow(.001, dt)); camTarget.lerp(orbit.target, k || 1 - Math.pow(.001, dt));
+  } else {
+    const want = new THREE.Vector3(Math.sin(time * .13) * 7, 6 + Math.sin(time * .09) * 2.5, zH + 36);
+    camera.position.lerp(want, k || 1 - Math.pow(.02, dt)); camTarget.lerp(new THREE.Vector3(0, 0, zH - 10), k || 1 - Math.pow(.02, dt));
+  }
+  camera.lookAt(camTarget);
+}
+
+// ------------------------------------------------------------------ HUD: projected labels, now list, timeline
+const labelsEl = $("#labels"), pool = [];
+const tmpV = new THREE.Vector3();
+function drawLabels() {
+  const items = [];
+  const zH = -head * ZS;
+  for (let ch = 1; ch <= 13; ch++) {
+    if (![1, 3, 6, 9, 11, 13].includes(ch)) continue;
+    const a = chAngle(ch); items.push({cls: "ch", text: "CH " + ch, p: new THREE.Vector3(Math.cos(a) * (RIM + 2), Math.sin(a) * (RIM + 2), zH)});
+  }
+  for (const l of labelsAt) items.push(l);
+  if (openMode) for (const a of apIndex.values()) {
+    if (a.sec !== "OPEN") continue;
+    const best = a.idx.reduce((b, i) => rows[i].rssi > rows[b].rssi ? i : b, a.idx[0]);
+    if (E[best] > head) continue;
+    items.push({cls: "open" + (a.mac === selected ? " sel" : ""), text: a.name, p: rows[best].p.clone().add(new THREE.Vector3(0, 1.1, 0)), always: true});
+  }
+  // Open-network labels: nearest first, and one that would overlap a placed label is left out
+  // (the OPEN list always has every name; zooming in brings them back).
+  for (const it of items) it.d = camera.position.distanceTo(it.p);
+  items.sort((a, b) => (b.cls.endsWith("sel") - a.cls.endsWith("sel")) || (a.always && b.always ? a.d - b.d : 0));
+  const placed = [];
+  let n = 0;
+  for (const it of items) {
+    tmpV.copy(it.p).project(camera);
+    if (tmpV.z > 1 || tmpV.z < -1 || Math.abs(tmpV.x) > 1.1 || Math.abs(tmpV.y) > 1.1) continue;
+    const dist = it.d;
+    if (!it.always && dist > (it.cls === "ch" ? 140 : 260)) continue;
+    if (it.always) {
+      const x = (tmpV.x + 1) / 2 * innerWidth, y = (1 - tmpV.y) / 2 * innerHeight, w = it.text.length * 6.6 + 6, h = 13;
+      if (placed.some(r => Math.abs(r.x - x) * 2 < r.w + w && Math.abs(r.y - y) * 2 < r.h + h)) continue;
+      placed.push({x, y, w, h});
+    }
+    let el = pool[n]; if (!el) { el = document.createElement("div"); labelsEl.appendChild(el); pool.push(el); }
+    el.className = "lbl " + it.cls; el.textContent = it.text; el.style.display = "";
+    el.style.left = ((tmpV.x + 1) / 2 * innerWidth) + "px"; el.style.top = ((1 - tmpV.y) / 2 * innerHeight) + "px";
+    el.style.opacity = it.always ? Math.max(.55, 1 - dist / 1200) : it.cls === "ch" ? .85 : Math.max(.15, 1 - dist / 260);
+    n++;
+  }
+  for (let k = n; k < pool.length; k++) pool[k].style.display = "none";
+}
+function nowList() {
+  const t = effToT(head);
+  $("#nowWhen").firstChild.textContent = rows.length ? fmtTs(t) : "--:--";
+  const lo = lowerBound(E, head - 60), hi = lowerBound(E, head + .001);
+  const best = new Map();
+  const vis = points ? points.geometry.getAttribute("aVis").array : [];
+  for (let i = lo; i < hi; i++) { if (!vis[i]) continue; const r = rows[i], b = best.get(r.mac); if (!b || r.rssi > b.rssi) best.set(r.mac, r); }
+  const list = [...best.values()].sort((a, b) => b.rssi - a.rssi);
+  const home = list.some(r => r.name === homeSSID);
+  $("#nowSub").textContent = `${list.length} in range${home ? " · home" : ""}`;
+  $("#nowList").innerHTML = list.slice(0, 12).map(r => {
+    const w = THREE.MathUtils.clamp((r.rssi + 100) / 65, .03, 1) * 100, c = SEC[r.sec].c;
+    return `<div class="row" data-mac="${esc(r.mac)}"><span class="n">${esc(label(r))}</span><span class="bar"><i style="width:${w}%;background:${c}"></i></span><span class="muted">${r.ch ? "ch" + r.ch : "ble"}</span><span class="badge" style="color:${c}">${r.sec === "ENT" ? "ENT" : SEC[r.sec].label}</span></div>`;
+  }).join("") + (list.length > 12 ? `<div class="muted" style="margin-top:4px">+ ${list.length - 12} more</div>` : "");
+  document.querySelectorAll("#nowList .row").forEach(el => el.onclick = () => select(el.dataset.mac));
+}
+const tl = $("#tl"), tx = tl.getContext("2d");
+function drawTimeline() {
+  const dpr = Math.min(devicePixelRatio, 2), W = tl.clientWidth * dpr, Hh = tl.clientHeight * dpr;
+  if (tl.width !== W || tl.height !== Hh) { tl.width = W; tl.height = Hh; }
+  tx.clearRect(0, 0, W, Hh);
+  if (!rows.length) return;
+  const X = e => e / effMax * (W - 2) + 1, top = 14 * dpr, base = Hh - 14 * dpr, max = Math.max(...hist, 1);
+  tx.fillStyle = "rgba(61,255,154,.28)";
+  for (const [m0, m1] of homeSeg) tx.fillRect(X(m0 * 60), 2 * dpr, Math.max(2, X((m1 + 1) * 60) - X(m0 * 60)), 6 * dpr);
+  for (let m = 0; m < hist.length; m++) {
+    if (!hist[m]) continue;
+    const h = hist[m] / max * (base - top), past = m * 60 <= head;
+    tx.fillStyle = past ? "rgba(127,216,255,.75)" : "rgba(127,216,255,.22)";
+    tx.fillRect(X(m * 60), base - h, Math.max(1, X(60) - X(0) - 1), h);
+  }
+  tx.strokeStyle = "rgba(255,179,71,.85)"; tx.setLineDash([3 * dpr, 3 * dpr]);
+  for (const g of gaps) { tx.beginPath(); tx.moveTo(X(g.e), top); tx.lineTo(X(g.e), base); tx.stroke(); }
+  tx.setLineDash([]);
+  tx.fillStyle = "#7d97a8"; tx.font = `${10 * dpr}px monospace`; tx.textBaseline = "bottom";
+  const ticks = 8;
+  for (let k = 0; k <= ticks; k++) {
+    const e = effMax * k / ticks, s = fmtT(effToT(e));
+    tx.textAlign = k === 0 ? "left" : k === ticks ? "right" : "center"; tx.fillText(s, X(e), Hh);
+  }
+  const hx = X(head);
+  tx.strokeStyle = "#eaf7ff"; tx.lineWidth = 2 * dpr; tx.beginPath(); tx.moveTo(hx, 0); tx.lineTo(hx, base); tx.stroke(); tx.lineWidth = 1;
+}
+let scrub = false;
+const scrubTo = e => { const r = tl.getBoundingClientRect(); head = THREE.MathUtils.clamp((e.clientX - r.left) / r.width, 0, 1) * effMax; if (mode === "live") setMode("fly"); };
+tl.addEventListener("pointerdown", e => { scrub = true; tl.setPointerCapture(e.pointerId); scrubTo(e); });
+tl.addEventListener("pointermove", e => { if (scrub) scrubTo(e); });
+tl.addEventListener("pointerup", () => { scrub = false; });
+
+// ------------------------------------------------------------------ data loading + live socket
+async function api(path) {
+  const r = await fetch(path, {headers: {"X-API-Key": KEY}, cache: "no-store"});
+  if (r.status === 401) throw new Error("401");
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+async function loadData(first) {
+  try {
+    if (first) say("link   " + location.host);
+    const scanners = (await api("/api/scanners")) || [];
+    if (!scanner) scanner = (scanners.find(s => s.id.startsWith("airscan")) || scanners[0] || {id: "all"}).id;
+    $("#scanner").innerHTML = `<option value="all">all scanners</option>` + scanners.map(s => `<option value="${esc(s.id)}">${esc(s.id)}</option>`).join("");
+    $("#scanner").value = scanner;
+    $("#scnName").textContent = scanner;
+    if (first) say("auth   <b>ok</b> · " + scanners.length + " scanner(s)");
+    const q = new URLSearchParams({limit: "20000"}); if (scanner !== "all") q.set("scanner_id", scanner);
+    const data = (await api("/api/logs?" + q)) || [];
+    rows = data.map(norm);
+    if (first) say("load   <b>" + rows.length.toLocaleString() + "</b> sightings");
+    const atEnd = head >= effMax - 1;
+    build(); legend();
+    if (first) {
+      head = H.has("at") ? THREE.MathUtils.clamp(+H.get("at"), 0, 1) * effMax : (mode === "fly" ? 0 : effMax);
+      if (mode === "overview") { head = H.has("at") ? head : effMax; orbit.reset(); }
+      snapCam = true;
+      if (mode === "live") head = effMax;
+      say("render <b>tunnel " + Math.round(effMax * ZS) + " units</b> · " + gaps.length + " squeezed gap(s)");
+      setTimeout(bootDone, H.has("noboot") ? 0 : 700);
+    } else if (atEnd || mode === "live") head = effMax;
+    if (openMode) setOpenMode(true, true);
+    if (selected) select(selected);
+    nowList(); drawTimeline();
+  } catch (err) {
+    if (String(err.message) === "401" || !KEY) {
+      say(KEY ? "auth   <em>key refused</em>" : "auth   key needed");
+      $("#boot").style.display = "flex"; $("#boot").style.opacity = 1; $("#keyform").style.display = "block"; $("#keyIn").focus();
+    } else say("error  <em>" + esc(err.message) + "</em>");
+  }
+}
+$("#keyform").onsubmit = e => {
+  e.preventDefault(); KEY = $("#keyIn").value.trim(); if (!KEY) return;
+  localStorage.setItem("bleKey", KEY); $("#keyform").style.display = "none"; loadData(true);
+};
+let ws = null, rebuildTimer = null;
+function connectWS() {
+  ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => { $("#wsdot").classList.add("on"); $("#wstxt").textContent = "live"; };
+  ws.onclose = () => { $("#wsdot").classList.remove("on"); $("#wstxt").textContent = "reconnecting"; setTimeout(connectWS, 5000); };
+  ws.onmessage = ev => {
+    let msg; try { msg = JSON.parse(ev.data); } catch { return; }
+    if (msg.type !== "new_logs" || !Array.isArray(msg.data) || !rows.length) return;
+    const add = msg.data.map(norm);
+    const toast = $("#toast"); toast.textContent = `+${add.length} sightings uploaded`; toast.style.display = "block";
+    clearTimeout(toast._t); toast._t = setTimeout(() => toast.style.display = "none", 4000);
+    // Only the current scanner is shown; the broadcast does not say which board sent it, so reload to be exact.
+    clearTimeout(rebuildTimer); rebuildTimer = setTimeout(() => loadData(false), 2500);
+  };
+}
+
+// ------------------------------------------------------------------ main loop
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  ptMat.uniforms.uPx.value = innerHeight * .9 * Math.min(devicePixelRatio, 2) / 2;
+}
+addEventListener("resize", resize); resize();
+const clock = new THREE.Clock();
+let hudT = 0;
+function frame() {
+  const dt = Math.min(clock.getDelta(), .1), time = clock.elapsedTime;
+  if (playing && rows.length && mode !== "live") {
+    head += dt * speed;
+    if (head >= effMax) { head = effMax; playing = false; syncPlay(); if (mode === "fly") setMode("overview"); }
+  }
+  ptMat.uniforms.uHead.value = lnMat.uniforms.uHead.value = head;
+  scanRing.position.z = -head * ZS;
+  scanRing.children[2].material.uniforms.uTime.value = time;
+  scanRing.children[1].material.opacity = .1 + .06 * Math.sin(time * 3);
+  updateCamera(dt, time);
+  renderer.render(scene, camera);
+  drawLabels();
+  hudT += dt;
+  if (hudT > .25) { hudT = 0; nowList(); drawTimeline(); $("#clock").textContent = new Date().toLocaleTimeString(); }
+  requestAnimationFrame(frame);
+}
+syncPlay(); setMode(mode);
+camera.position.set(8, 8, 40);
+if (H.has("noboot")) $("#boot").style.transition = "none";
+loadData(true);
+connectWS();
+if (H.has("open") || H.has("select")) {
+  const w = setInterval(() => {
+    if (!rows.length) return;
+    clearInterval(w);
+    if (H.has("open")) setOpenMode(true);
+    const m = (H.get("select") || "").toUpperCase();
+    if (apIndex.has(m)) { select(m); flyTo(m); }
+  }, 200);
+}
+frame();
+})();
+</script>
+</body>
+</html>
