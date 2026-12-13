@@ -19,21 +19,19 @@
  * Date: December 2024
  */
 
+#define FW_VERSION "1.1.0"   // read by deploy.sh; bump on every release
+
 // ============================================================================
 // Includes
 // ============================================================================
 
-#include <BLEDevice.h>
-#include <BLEUtils.h>
-#include <BLEScan.h>
-#include <BLEAdvertisedDevice.h>
+#include <NimBLEDevice.h>   // NimBLE-Arduino: far less RAM than the core's Bluedroid BLE library
 #include <TFT_eSPI.h>
 #include <SPI.h>
 #include <SD.h>
 #include <SPIFFS.h>
 #include <ArduinoJson.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
 #include <HTTPClient.h>
 #include <WebServer.h>
 #include <time.h>
@@ -130,7 +128,7 @@ struct WhitelistEntry {
 TFT_eSPI tft = TFT_eSPI();
 
 // BLE
-BLEScan* pBLEScan;
+NimBLEScan* pBLEScan;
 bool scanInProgress = false;
 
 // Device tracking
@@ -170,15 +168,14 @@ void initBLE();
 void initSDCard();
 void initAudio();
 void initWiFi();
-void testHttpsConnection();
 void loadWhitelist();
 void saveWhitelist();
 void startBLEScan();
-void processDevice(BLEAdvertisedDevice& device);
+void processDevice(const NimBLEAdvertisedDevice& device);
 void updateDeviceList(String mac, String name, int rssi, String deviceType, String manufacturer);
 bool isDeviceKnown(String mac);
-String detectDeviceType(BLEAdvertisedDevice& device);
-String detectManufacturer(BLEAdvertisedDevice& device);
+String detectDeviceType(const NimBLEAdvertisedDevice& device);
+String detectManufacturer(const NimBLEAdvertisedDevice& device);
 void pruneStaleDevices();
 void drawDisplay();
 void drawHeader();
@@ -188,14 +185,14 @@ void updateElapsedTime();
 void handleTouch();
 void addToWhitelist(int deviceIndex);
 void removeFromWhitelist(int deviceIndex);
-void logDeviceToSD(BLEDeviceInfo& device);
+void queueLogEntry(BLEDeviceInfo& device);
+void flushLogQueue();
 String getLogFilename();
 void playTone(int frequency, int duration);
 void alertUnknownDevice();
 void alertNewDevice();
 void alertWhitelistAdded();
 void sendWebhookAlert(BLEDeviceInfo& device);
-void postLogsToServer();
 int rssiToBars(int rssi);
 String formatElapsedTime(unsigned long ms);
 void initWebServer();
@@ -208,9 +205,9 @@ void handleStatus();
 // BLE Scan Callback Class
 // ============================================================================
 
-class BLEScanCallbacks : public BLEAdvertisedDeviceCallbacks {
-  void onResult(BLEAdvertisedDevice advertisedDevice) {
-    processDevice(advertisedDevice);
+class BLEScanCallbacks : public NimBLEScanCallbacks {
+  void onResult(const NimBLEAdvertisedDevice* advertisedDevice) override {
+    processDevice(*advertisedDevice);
   }
 };
 
@@ -224,7 +221,7 @@ BLEScanCallbacks* pScanCallbacks = nullptr;
 void setup() {
   Serial.begin(115200);
   Serial.println("\n=== BLE Security Scanner ===");
-  Serial.println("Initializing...");
+  Serial.println("BLE Scanner fw " FW_VERSION " - Initializing...");
 
   // Initialize display first for visual feedback
   initDisplay();
@@ -300,6 +297,9 @@ void loop() {
     scanInProgress = false;
     lastScanTime = millis();
 
+    // Free the scan's result list before anything else needs memory
+    pBLEScan->clearResults();
+
     // Prune devices not seen recently
     pruneStaleDevices();
 
@@ -318,6 +318,9 @@ void loop() {
     updateElapsedTime();
     lastDisplayUpdate = currentTime;
   }
+
+  // Write queued SD log lines (queued by the BLE callback)
+  flushLogQueue();
 
   // Handle touch input
   handleTouch();
@@ -369,23 +372,24 @@ void initDisplay() {
 void initBLE() {
   Serial.printf("initBLE() - Free heap: %d, Largest block: %d\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 
-  BLEDevice::init("BLE-Scanner");
-  pBLEScan = BLEDevice::getScan();
+  NimBLEDevice::init("BLE-Scanner");
+  pBLEScan = NimBLEDevice::getScan();
   pScanCallbacks = new BLEScanCallbacks();
 
-  pBLEScan->setAdvertisedDeviceCallbacks(pScanCallbacks);
+  pBLEScan->setScanCallbacks(pScanCallbacks, false);
+  pBLEScan->setMaxResults(0);   // callbacks only: the library keeps no result list
   pBLEScan->setActiveScan(true);
   pBLEScan->setInterval(100);
   pBLEScan->setWindow(99);
 
-  Serial.println("BLE initialized");
+  Serial.printf("BLE initialized (NimBLE) - Free heap: %d, Largest block: %d\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
 }
 
 void initSDCard() {
   // Initialize separate SPI bus for SD card (VSPI) to avoid conflict with TFT (HSPI)
   sdSPI.begin(SD_SCK, SD_MISO, SD_MOSI, SD_CS);
 
-  if (SD.begin(SD_CS, sdSPI)) {
+  if (SD.begin(SD_CS, sdSPI, 4000000, "/sd", 2 /* max open files */)) {
     sdCardPresent = true;
 
     // Create logs directory if it doesn't exist
@@ -395,6 +399,7 @@ void initSDCard() {
 
     Serial.println("SD card initialized");
     Serial.printf("SD Card Size: %lluMB\n", SD.cardSize() / (1024 * 1024));
+    Serial.printf("After SD mount - Free heap: %d, Largest block: %d\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   } else {
     sdCardPresent = false;
     Serial.println("SD card not found - logging disabled");
@@ -490,75 +495,11 @@ void initWiFi() {
 
     // Configure time via NTP
     configTime(0, 0, "pool.ntp.org", "time.nist.gov");
-
-    // Test HTTPS connectivity with known working endpoint
-    Serial.println("Testing HTTPS connectivity...");
-    testHttpsConnection();
   } else {
     wifiConnected = false;
     Serial.println("WiFi connection FAILED");
     Serial.printf("Status code: %d\n", WiFi.status());
   }
-}
-
-// Test HTTPS connectivity - compare working API vs our server
-void testHttpsConnection() {
-  // Test 1: Known working API (river levels)
-  Serial.println("Test 1: Connecting to docker-blue-sound-1751.fly.dev...");
-  HTTPClient http1;
-  if (http1.begin("https://docker-blue-sound-1751.fly.dev/api/river-levels")) {
-    http1.setTimeout(10000);
-    int code1 = http1.GET();
-    if (code1 > 0) {
-      Serial.printf("  SUCCESS: HTTP %d\n", code1);
-    } else {
-      Serial.printf("  FAILED: %s\n", http1.errorToString(code1).c_str());
-    }
-    http1.end();
-  } else {
-    Serial.println("  FAILED: http.begin() returned false");
-  }
-
-  // Test 2: Our BLE scanner server (GET)
-  Serial.println("Test 2: GET to ble-scanner.fly.dev/health...");
-  HTTPClient http2;
-  if (http2.begin("https://ble-scanner.fly.dev/health")) {
-    http2.setTimeout(10000);
-    int code2 = http2.GET();
-    if (code2 > 0) {
-      Serial.printf("  SUCCESS: HTTP %d\n", code2);
-    } else {
-      Serial.printf("  FAILED: %s\n", http2.errorToString(code2).c_str());
-    }
-    http2.end();
-  } else {
-    Serial.println("  FAILED: http.begin() returned false");
-  }
-
-  // Test 3: POST to our BLE scanner server (test POST before BLE starts)
-  Serial.println("Test 3: POST to ble-scanner.fly.dev/api/logs...");
-  Serial.printf("  Free heap: %d bytes, Largest block: %d bytes\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-  HTTPClient http3;
-  if (http3.begin("https://ble-scanner.fly.dev/api/logs")) {
-    http3.setTimeout(10000);
-    http3.addHeader("Content-Type", "application/json");
-    http3.addHeader("Authorization", String("Bearer ") + BLE_API_KEY);
-
-    // Simple test payload
-    String testPayload = "{\"scanner_id\":\"test\",\"devices\":[]}";
-    int code3 = http3.POST(testPayload);
-    if (code3 > 0) {
-      Serial.printf("  SUCCESS: HTTP %d\n", code3);
-      Serial.printf("  Response: %s\n", http3.getString().c_str());
-    } else {
-      Serial.printf("  FAILED: %s\n", http3.errorToString(code3).c_str());
-    }
-    http3.end();
-  } else {
-    Serial.println("  FAILED: http.begin() returned false");
-  }
-
-  Serial.println("HTTPS connectivity test complete.");
 }
 
 // ============================================================================
@@ -705,11 +646,11 @@ void startBLEScan() {
   pBLEScan->clearResults();
 
   // Start async scan (non-blocking)
-  bool started = pBLEScan->start(SCAN_DURATION, nullptr, false);
+  bool started = pBLEScan->start(SCAN_DURATION * 1000, false, true);   // NimBLE takes milliseconds
   Serial.printf("  Scan started: %s\n", started ? "true" : "false");
 }
 
-void processDevice(BLEAdvertisedDevice& device) {
+void processDevice(const NimBLEAdvertisedDevice& device) {
   String mac = device.getAddress().toString().c_str();
   mac.toUpperCase();
 
@@ -781,8 +722,8 @@ void updateDeviceList(String mac, String name, int rssi, String deviceType, Stri
   devices[deviceCount] = newDevice;
   deviceCount++;
 
-  // Log to SD card
-  logDeviceToSD(newDevice);
+  // Queue the SD log line; loop() writes it (no file I/O in the BLE callback)
+  queueLogEntry(newDevice);
 
   // Alert for unknown devices
   if (!newDevice.isKnown && !newDevice.alertSent) {
@@ -821,10 +762,10 @@ void pruneStaleDevices() {
 // Device Type Detection
 // ============================================================================
 
-String detectDeviceType(BLEAdvertisedDevice& device) {
+String detectDeviceType(const NimBLEAdvertisedDevice& device) {
   // Check manufacturer data
   if (device.haveManufacturerData()) {
-    String mfgData = device.getManufacturerData();
+    std::string mfgData = device.getManufacturerData();   // binary, may hold zero bytes
     if (mfgData.length() >= 2) {
       uint16_t mfgId = (uint8_t)mfgData[0] | ((uint8_t)mfgData[1] << 8);
 
@@ -857,7 +798,7 @@ String detectDeviceType(BLEAdvertisedDevice& device) {
 
   // Check service UUIDs
   if (device.haveServiceUUID()) {
-    BLEUUID uuid = device.getServiceUUID();
+    NimBLEUUID uuid = device.getServiceUUID();
     String uuidStr = uuid.toString().c_str();
 
     // Standard Bluetooth services
@@ -890,9 +831,9 @@ String detectDeviceType(BLEAdvertisedDevice& device) {
   return "Unknown";
 }
 
-String detectManufacturer(BLEAdvertisedDevice& device) {
+String detectManufacturer(const NimBLEAdvertisedDevice& device) {
   if (device.haveManufacturerData()) {
-    String mfgData = device.getManufacturerData();
+    std::string mfgData = device.getManufacturerData();   // binary, may hold zero bytes
     if (mfgData.length() >= 2) {
       uint16_t mfgId = (uint8_t)mfgData[0] | ((uint8_t)mfgData[1] << 8);
 
@@ -1185,8 +1126,71 @@ void handleTouch() {
 // SD Card Logging
 // ============================================================================
 
-void logDeviceToSD(BLEDeviceInfo& device) {
+// The BLE callback only formats a line into this ring. loop() writes the
+// lines to the card, and skips the write (keeping the lines) while memory is
+// too low to open a file, because a failed allocation there aborts the chip.
+#define LOG_QUEUE_SIZE 24
+#define LOG_LINE_MAX   128
+#define LOG_MIN_FREE_HEAP   12000   // bytes free needed before opening the log
+#define LOG_MIN_FREE_BLOCK   6000   // largest free block needed
+
+static char logQueue[LOG_QUEUE_SIZE][LOG_LINE_MAX];
+static volatile int logHead = 0, logCount = 0;
+static portMUX_TYPE logMux = portMUX_INITIALIZER_UNLOCKED;
+unsigned long logLinesWritten = 0, logLinesDropped = 0, logWritesDeferred = 0;
+
+// A String whose allocation failed has a null buffer; never pass that on.
+static const char* safeStr(const String& s) {
+  const char* p = s.c_str();
+  return p ? p : "";
+}
+
+void queueLogEntry(BLEDeviceInfo& device) {
   if (!sdCardPresent) return;
+
+  char ts[25];
+  struct tm timeinfo;
+  if (wifiConnected && getLocalTime(&timeinfo, 0)) {
+    strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%S", &timeinfo);
+  } else {
+    snprintf(ts, sizeof(ts), "%lu", millis());
+  }
+
+  const char* status = device.isKnown ? "known" : (device.isNew ? "new" : "unknown");
+
+  char safeName[40];
+  strncpy(safeName, safeStr(device.name), sizeof(safeName) - 1);
+  safeName[sizeof(safeName) - 1] = 0;
+  for (char* c = safeName; *c; c++) if (*c == ',') *c = ';';
+
+  char line[LOG_LINE_MAX];
+  snprintf(line, sizeof(line), "%s,%s,%s,%d,%s,%s,%s",
+           ts, safeStr(device.mac), safeName, device.rssi,
+           safeStr(device.deviceType), status, safeStr(device.manufacturer));
+
+  portENTER_CRITICAL(&logMux);
+  if (logCount < LOG_QUEUE_SIZE) {
+    memcpy(logQueue[(logHead + logCount) % LOG_QUEUE_SIZE], line, LOG_LINE_MAX);
+    logCount++;
+  } else {
+    logLinesDropped++;
+  }
+  portEXIT_CRITICAL(&logMux);
+}
+
+void flushLogQueue() {
+  if (!sdCardPresent || logCount == 0) return;
+
+  if (ESP.getFreeHeap() < LOG_MIN_FREE_HEAP || ESP.getMaxAllocHeap() < LOG_MIN_FREE_BLOCK) {
+    logWritesDeferred++;
+    static unsigned long lastWarn = 0;
+    if (millis() - lastWarn >= 10000) {
+      lastWarn = millis();
+      Serial.printf("SD log deferred: heap=%d, largest=%d, %d lines waiting, %lu dropped\n",
+                    ESP.getFreeHeap(), ESP.getMaxAllocHeap(), (int)logCount, logLinesDropped);
+    }
+    return;
+  }
 
   String filename = getLogFilename();
   bool newFile = !SD.exists(filename);
@@ -1197,47 +1201,30 @@ void logDeviceToSD(BLEDeviceInfo& device) {
     return;
   }
 
-  // Write header if new file
   if (newFile) {
     logFile.println("timestamp,mac,name,rssi,device_type,status,manufacturer");
   }
 
-  // Get timestamp
-  String timestamp;
-  if (wifiConnected) {
-    struct tm timeinfo;
-    if (getLocalTime(&timeinfo)) {
-      char timeStr[25];
-      strftime(timeStr, sizeof(timeStr), "%Y-%m-%dT%H:%M:%S", &timeinfo);
-      timestamp = String(timeStr);
-    } else {
-      timestamp = String(millis());
+  int written = 0;
+  char line[LOG_LINE_MAX];
+  while (true) {
+    bool have = false;
+    portENTER_CRITICAL(&logMux);
+    if (logCount > 0) {
+      memcpy(line, logQueue[logHead], LOG_LINE_MAX);
+      logHead = (logHead + 1) % LOG_QUEUE_SIZE;
+      logCount--;
+      have = true;
     }
-  } else {
-    timestamp = String(millis());
+    portEXIT_CRITICAL(&logMux);
+    if (!have) break;
+    logFile.println(line);
+    written++;
   }
-
-  // Determine status
-  String status;
-  if (device.isKnown) status = "known";
-  else if (device.isNew) status = "new";
-  else status = "unknown";
-
-  // Escape commas in name
-  String safeName = device.name;
-  safeName.replace(",", ";");
-
-  // Write log entry
-  logFile.printf("%s,%s,%s,%d,%s,%s,%s\n",
-                 timestamp.c_str(),
-                 device.mac.c_str(),
-                 safeName.c_str(),
-                 device.rssi,
-                 device.deviceType.c_str(),
-                 status.c_str(),
-                 device.manufacturer.c_str());
-
   logFile.close();
+  logLinesWritten += written;
+  Serial.printf("SD log: wrote %d lines to %s (total %lu, dropped %lu)\n",
+                written, filename.c_str(), logLinesWritten, logLinesDropped);
 }
 
 String getLogFilename() {
@@ -1245,7 +1232,7 @@ String getLogFilename() {
 
   if (wifiConnected) {
     struct tm timeinfo;
-    if (getLocalTime(&timeinfo)) {
+    if (getLocalTime(&timeinfo, 0)) {
       char dateStr[12];
       strftime(dateStr, sizeof(dateStr), "%Y-%m-%d", &timeinfo);
       filename += String(dateStr);
@@ -1341,91 +1328,6 @@ void sendWebhookAlert(BLEDeviceInfo& device) {
   }
 
   http.end();
-}
-
-// ============================================================================
-// Server Log Posting
-// ============================================================================
-
-void postLogsToServer() {
-  // Check if server URL is configured
-  if (strlen(BLE_SERVER_URL) == 0 || strcmp(BLE_SERVER_URL, "") == 0) return;
-  if (strlen(BLE_API_KEY) == 0 || strcmp(BLE_API_KEY, "CHANGE_ME_AFTER_DEPLOY") == 0) {
-    Serial.println("WARNING: BLE_API_KEY not configured - skipping server post");
-    return;
-  }
-
-  // Check WiFi status first
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi not connected - skipping server post");
-    return;
-  }
-
-  Serial.printf("Server URL: %s\n", BLE_SERVER_URL);
-  Serial.printf("WiFi RSSI: %d dBm, Gateway: %s\n", WiFi.RSSI(), WiFi.gatewayIP().toString().c_str());
-
-  // Stop BLE scan during POST (but don't deinit - that breaks reinit!)
-  Serial.println("Pausing BLE scan for HTTP POST...");
-  pBLEScan->stop();
-  delay(100);
-
-  Serial.printf("Free heap: %d bytes, Largest block: %d bytes\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-
-  // Build JSON payload using StaticJsonDocument (stack, not heap)
-  // Limit to 10 devices max to keep payload small
-  int devicesToSend = min(deviceCount, 10);
-  StaticJsonDocument<2048> doc;
-  doc["scanner_id"] = SCANNER_ID;
-
-  struct tm timeinfo;
-  if (getLocalTime(&timeinfo)) {
-    char timeStr[25];
-    strftime(timeStr, sizeof(timeStr), "%Y-%m-%dT%H:%M:%SZ", &timeinfo);
-    doc["timestamp"] = timeStr;
-  }
-
-  JsonArray devicesArray = doc.createNestedArray("devices");
-
-  for (int i = 0; i < devicesToSend; i++) {
-    JsonObject devObj = devicesArray.createNestedObject();
-    devObj["mac"] = devices[i].mac;
-    devObj["name"] = devices[i].name;
-    devObj["rssi"] = devices[i].rssi;
-    devObj["type"] = devices[i].deviceType;
-    devObj["status"] = devices[i].isKnown ? "known" : (devices[i].isNew ? "new" : "unknown");
-  }
-
-  // Serialize to stack-allocated buffer
-  char payload[2048];
-  serializeJson(doc, payload, sizeof(payload));
-
-  Serial.printf("Posting %d devices to server (payload: %d bytes)...\n", devicesToSend, strlen(payload));
-
-  // Use plain HTTP (no SSL) to avoid memory fragmentation issues
-  HTTPClient http;
-  if (!http.begin(BLE_SERVER_URL)) {
-    Serial.println("http.begin() failed!");
-    return;
-  }
-
-  http.addHeader("Content-Type", "application/json");
-  http.addHeader("Authorization", String("Bearer ") + BLE_API_KEY);
-  http.setTimeout(15000);
-
-  int httpCode = http.POST(payload);
-  if (httpCode == 200) {
-    Serial.printf("Server post OK: %d devices sent\n", deviceCount);
-  } else if (httpCode > 0) {
-    Serial.printf("Server post failed: HTTP %d\n", httpCode);
-    Serial.printf("Response: %s\n", http.getString().c_str());
-  } else {
-    Serial.printf("Server post error code: %d (%s)\n", httpCode, http.errorToString(httpCode).c_str());
-  }
-
-  http.end();
-
-  // BLE scan will restart automatically on next loop iteration
-  Serial.println("POST complete, BLE scan will resume.");
 }
 
 // ============================================================================
@@ -1562,6 +1464,10 @@ void handleStatus() {
   doc["uptime_ms"] = millis();
   doc["scan_in_progress"] = scanInProgress;
   doc["last_scan_ms_ago"] = millis() - lastScanTime;
+  doc["free_heap"] = ESP.getFreeHeap();
+  doc["largest_free_block"] = ESP.getMaxAllocHeap();
+  doc["log_lines_written"] = logLinesWritten;
+  doc["log_lines_dropped"] = logLinesDropped;
 
   // Add timestamp if NTP is available
   struct tm timeinfo;
