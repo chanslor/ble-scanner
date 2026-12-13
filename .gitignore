@@ -34,3 +34,7 @@ backups/
 
 # Build output (arduino-cli --build-path)
 build/
+
+# Laptop scanner: its scan logs and virtualenv
+laptop/logs/
+laptop/.venv/
