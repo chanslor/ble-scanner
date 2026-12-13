@@ -1,7 +1,7 @@
 # fly.toml - Fly.io configuration for BLE Scanner Server
 
 app = "ble-scanner"
-primary_region = "dfw"
+primary_region = "iad"   # dfw no longer offered on Fly (2026-12-13)
 
 [build]
 
@@ -12,9 +12,9 @@ primary_region = "dfw"
 [http_service]
   internal_port = 8080
   force_https = true
-  auto_stop_machines = false
+  auto_stop_machines = "stop"   # scale to zero when idle; a board post or the dashboard wakes it
   auto_start_machines = true
-  min_machines_running = 1
+  min_machines_running = 0
   processes = ["app"]
 
 [[vm]]
