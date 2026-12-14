@@ -6,7 +6,7 @@
 <title>airscan // Signal Tunnel</title>
 <!--
   Signal Tunnel - 3D view of the ble-scanner server's sightings (airscan Wi-Fi + microSD log).
-  Version 1.1.0  2026-12-13  Michael Chanslor  (1.1.0: click OPEN to list + highlight open networks)
+  Version 1.2.0  2026-12-13  Michael Chanslor  (1.1.0: click OPEN to list + highlight open networks; 1.2.0: hidden Wi-Fi shown by BSSID)
   Built by 3d-src/build.sh from template.html + three.global.js (three.js r170, MIT) into static/3d.html.
   Holds no data: it reads /api/logs and /api/scanners with the API key (asked once, kept in this
   browser's localStorage, or passed once as #key=...), and listens on /ws for new uploads.
@@ -102,6 +102,7 @@ input{width:190px}
 .orow.sel{background:rgba(255,77,109,.18);border-left-color:var(--bad)}
 .orow .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#ffd6dd}
 .orow .n small{color:var(--dim);margin-left:4px}
+.orow.hid .n{color:#ffb3c0;font-size:10.5px;letter-spacing:-.01em;text-overflow:clip}
 .orow .r{text-align:right;color:var(--dim)}
 .orow.hdr{cursor:default;color:var(--dim);font-size:9.5px;letter-spacing:.14em;text-transform:uppercase}
 .orow.hdr:hover{background:none}
@@ -257,6 +258,9 @@ function norm(r) {
           sec: kind === "ble" ? "BLE" : secOf(r.manufacturer), maker: r.manufacturer || "",
           status: r.status || "", scanner: r.scanner_id || scanner || ""};
 }
+// Access point title: hidden Wi-Fi networks have no name, so their BSSID stands in (1.2.0).
+const isHidden = a => a.kind === "wifi" && a.name === "(hidden)";
+const apName = a => isHidden(a) ? a.mac : a.name;
 const label = r => r.name && r.name !== "(hidden)" ? r.name : (r.kind === "ble" ? (r.maker || "BLE device") : "(hidden)");
 
 // ------------------------------------------------------------------ boot
@@ -523,12 +527,13 @@ function applySel() {
 }
 function openList() {
   const aps = [...apIndex.values()].filter(a => a.sec === "OPEN").sort((a, b) => rows[a.idx[0]].t - rows[b.idx[0]].t);
-  const names = new Set(aps.map(a => a.name));
-  $("#oSum").textContent = `${aps.length} access points · ${names.size} names · in route order`;
+  const names = new Set(aps.filter(a => !isHidden(a)).map(a => a.name));
+  const hid = aps.filter(isHidden).length;
+  $("#oSum").textContent = `${aps.length} access points · ${names.size} names · ${hid} hidden (by BSSID) · in route order`;
   $("#oList").innerHTML = `<div class="orow hdr"><span>name</span><span class="r">seen</span><span class="r">best</span><span class="r">first</span></div>` +
     aps.map(a => {
-      const dup = aps.filter(b => b.name === a.name).length > 1;
-      return `<div class="orow" data-mac="${esc(a.mac)}"><span class="n">${esc(a.name)}${dup ? `<small>${esc(a.mac.slice(-5))}</small>` : ""}</span>` +
+      const h = isHidden(a), dup = !h && aps.filter(b => b.name === a.name).length > 1;
+      return `<div class="orow${h ? " hid" : ""}" data-mac="${esc(a.mac)}"><span class="n">${esc(apName(a))}${h ? "" : dup ? `<small>${esc(a.mac.slice(-5))}</small>` : ""}</span>` +
         `<span class="r">${a.idx.length}×</span><span class="r">${a.best}</span><span class="r">${fmtT(rows[a.idx[0]].t)}</span></div>`;
     }).join("");
   document.querySelectorAll("#oList .orow[data-mac]").forEach(el => el.onclick = () => { select(el.dataset.mac); flyTo(el.dataset.mac); });
@@ -561,7 +566,7 @@ function select(mac) {
   const d = $("#detail");
   if (!selected) { d.style.display = "none"; return; }
   const a = apIndex.get(selected), first = rows[a.idx[0]], last = rows[a.idx[a.idx.length - 1]];
-  $("#dName").textContent = a.name;
+  $("#dName").textContent = isHidden(a) ? `(hidden) ${a.mac}` : a.name;
   const tr = (k, v) => `<tr><td>${k}</td><td>${v}</td></tr>`;
   $("#dTable").innerHTML =
     tr(a.kind === "ble" ? "address" : "bssid", esc(a.mac)) +
@@ -687,7 +692,7 @@ function drawLabels() {
     if (a.sec !== "OPEN") continue;
     const best = a.idx.reduce((b, i) => rows[i].rssi > rows[b].rssi ? i : b, a.idx[0]);
     if (E[best] > head) continue;
-    items.push({cls: "open" + (a.mac === selected ? " sel" : ""), text: a.name, p: rows[best].p.clone().add(new THREE.Vector3(0, 1.1, 0)), always: true});
+    items.push({cls: "open" + (a.mac === selected ? " sel" : ""), text: apName(a), p: rows[best].p.clone().add(new THREE.Vector3(0, 1.1, 0)), always: true});
   }
   // Open-network labels: nearest first, and one that would overlap a placed label is left out
   // (the OPEN list always has every name; zooming in brings them back).
